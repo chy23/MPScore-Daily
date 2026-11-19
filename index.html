@@ -3484,14 +3484,17 @@ function testGitHubConnection() {
 
                 if (data && (data.status === 'success' || data.success === true) && Array.isArray(data.students)) {
                     localStorage.setItem('mpdaily_api_url', inputUrl);
-                    currentSubjectList = Array.isArray(data.subjectList) ? data.subjectList : [];
+                    currentSubjectList = sortItemsNewestPeriodFirst(
+                        Array.isArray(data.subjectList) ? data.subjectList : [],
+                        s => s
+                    );
                     currentSubjectAssessmentsMap = data.subjectAssessmentsMap || {};
                     currentRoster = data.students.map(st => {
                         const rawSubjs = (Array.isArray(st.subjects) && st.subjects.length > 0)
                             ? st.subjects
                             : (st.subjectStats ? Object.values(st.subjectStats) : []);
 
-                        const normalizedSubjs = rawSubjs.map(s => {
+                        const normalizedSubjs = sortItemsNewestPeriodFirst(rawSubjs.map(s => {
                             const pillarObj = { workbook: null, homework: null, foundation: null, quiz: null };
                             if (Array.isArray(s.pillars)) {
                                 s.pillars.forEach(p => { pillarObj[p.key] = p.average; });
@@ -3508,7 +3511,7 @@ function testGitHubConnection() {
                                 diffFromClassAvg: s.diffFromClassAvg,
                                 pillars: pillarObj
                             };
-                        });
+                        }), s => s.subject);
                         return {
                             seatNo: st.seatNo || st.seatNumber || '',
                             name: st.name || '',
@@ -3558,6 +3561,66 @@ function testGitHubConnection() {
             return '📊';
         }
 
+        function parseTeacherSubjectPeriodMeta(name) {
+            const str = String(name || '').trim();
+            let year = 0;
+            let semester = 0;
+            let stageWeight = 1; // 平時=1, 期中=2, 期末=3
+
+            const m1 = str.match(/(\d{2,3})\s*[-_／/]\s*([12])(?![0-9])/);
+            if (m1) {
+                year = parseInt(m1[1], 10) || 0;
+                semester = parseInt(m1[2], 10) || 0;
+            } else {
+                const mYear = str.match(/(\d{2,3})\s*學年/) || str.match(/^(\d{2,3})(?=\s*[-_／/上下期第平國數社自英美])/);
+                if (mYear) year = parseInt(mYear[1], 10) || 0;
+                const mSem = str.match(/第?\s*([12一二上下])\s*學期/) || str.match(/(\d{2,3})\s*([上下])/);
+                if (mSem) {
+                    if (mSem[1] === '1' || mSem[1] === '一' || mSem[1] === '上' || mSem[2] === '上') semester = 1;
+                    else if (mSem[1] === '2' || mSem[1] === '二' || mSem[1] === '下' || mSem[2] === '下') semester = 2;
+                    if (!year && mSem[1] && /^\d{2,3}$/.test(mSem[1])) year = parseInt(mSem[1], 10) || 0;
+                }
+            }
+
+            if (str.includes('期末') || str.includes('第二次段考') || str.includes('第二次定評') || str.includes('段考二') || str.includes('第三次段考') || str.includes('第三次定評') || str.includes('段考三') || str.includes('學期末')) {
+                stageWeight = 3;
+            } else if (str.includes('期中') || str.includes('第一次段考') || str.includes('第一次定評') || str.includes('段考一')) {
+                stageWeight = 2;
+            }
+
+            return { year, semester, stageWeight };
+        }
+
+        function sortItemsNewestPeriodFirst(items, getNameFn) {
+            if (!Array.isArray(items) || items.length <= 1) return items;
+            let maxYear = 0;
+            const maxSemByYear = {};
+            const decorated = items.map((item, idx) => {
+                const meta = parseTeacherSubjectPeriodMeta(getNameFn(item));
+                if (meta.year > maxYear) maxYear = meta.year;
+                if (meta.year > 0 && meta.semester > 0) {
+                    if (!maxSemByYear[meta.year] || meta.semester > maxSemByYear[meta.year]) {
+                        maxSemByYear[meta.year] = meta.semester;
+                    }
+                }
+                return { item, idx, meta };
+            });
+
+            decorated.forEach(d => {
+                d.effYear = d.meta.year || maxYear;
+                d.effSemester = d.meta.semester || maxSemByYear[d.effYear] || 1;
+            });
+
+            decorated.sort((a, b) => {
+                if (b.effYear !== a.effYear) return b.effYear - a.effYear;
+                if (b.effSemester !== a.effSemester) return b.effSemester - a.effSemester;
+                if (b.meta.stageWeight !== a.meta.stageWeight) return b.meta.stageWeight - a.meta.stageWeight;
+                return a.idx - b.idx;
+            });
+
+            return decorated.map(d => d.item);
+        }
+
         function getActiveSubjectNames(rosterList) {
             const list = rosterList || currentRoster || [];
             const seen = [...currentSubjectList];
@@ -3568,7 +3631,7 @@ function testGitHubConnection() {
                     }
                 });
             });
-            return seen;
+            return sortItemsNewestPeriodFirst(seen, s => s);
         }
 
         function computeWebConfigBitmask() {
@@ -4296,12 +4359,12 @@ function testGitHubConnection() {
         function initSubjectCounters(subjectsMeta, forceOverwrite = true) {
             let subjs = [];
             if (Array.isArray(subjectsMeta) && subjectsMeta.length > 0) {
-                subjs = subjectsMeta.map(s => ({
+                subjs = sortItemsNewestPeriodFirst(subjectsMeta.map(s => ({
                     ...s,
                     name: cleanSubjectDisplayName(s.name, s.sheetName)
-                }));
+                })), s => s.sheetName || s.name);
             } else if (Array.isArray(currentSubjectList) && currentSubjectList.length > 0) {
-                subjs = currentSubjectList.map(s => ({ name: cleanSubjectDisplayName(s, s), defaultCount: 1 }));
+                subjs = sortItemsNewestPeriodFirst(currentSubjectList, s => s).map(s => ({ name: cleanSubjectDisplayName(s, s), defaultCount: 1 }));
             } else {
                 subjs = [
                     { name: '國語', defaultCount: 1 },

@@ -1566,15 +1566,15 @@
             let stage = '';
             let cleanName = str;
 
-            // 1. 匹配學年度與學期 (例如 115-1, 115_1, 115/1, 115-2, 115學年度第1學期, 115上, 115下)
-            const m1 = str.match(/(\d{2,3})\s*[-_／/]\s*([12])/);
+            // 1. 匹配學年度與學期 (支援 115-1, 115_1, 115/1, 115-2, 115-期末-國語-平時, 115期末國語, 115學年度第1學期, 115上, 115下)
+            const m1 = str.match(/(\d{2,3})\s*[-_／/]\s*([12])(?![0-9])/);
             if (m1) {
                 year = m1[1];
                 semester = m1[2];
             } else {
-                const mYear = str.match(/(\d{2,3})\s*學年/);
+                const mYear = str.match(/(\d{2,3})\s*學年/) || str.match(/^(\d{2,3})(?=\s*[-_／/上下期第平國數社自英美])/);
                 if (mYear) year = mYear[1];
-                const mSem = str.match(/第?\s*([12一二上下一])\s*學期/) || str.match(/(\d{2,3})\s*([上下])/);
+                const mSem = str.match(/第?\s*([12一二上下])\s*學期/) || str.match(/(\d{2,3})\s*([上下])/);
                 if (mSem) {
                     if (mSem[1] === '1' || mSem[1] === '一' || mSem[1] === '上' || mSem[2] === '上') semester = '1';
                     else if (mSem[1] === '2' || mSem[1] === '二' || mSem[1] === '下' || mSem[2] === '下') semester = '2';
@@ -1582,25 +1582,27 @@
                 }
             }
 
-            // 2. 評量階段判定 (期中 / 期末 / 平時)
-            if (str.includes('期中') || str.includes('第一次段考') || str.includes('第一次定評') || str.includes('段考一')) {
-                stage = '期中';
-            } else if (str.includes('期末') || str.includes('第二次段考') || str.includes('第二次定評') || str.includes('段考二') || str.includes('第三次段考')) {
+            // 2. 評量階段判定 (期末 > 期中 > 平時)
+            if (str.includes('期末') || str.includes('第二次段考') || str.includes('第二次定評') || str.includes('段考二') || str.includes('第三次段考') || str.includes('第三次定評') || str.includes('段考三') || str.includes('學期末')) {
                 stage = '期末';
+            } else if (str.includes('期中') || str.includes('第一次段考') || str.includes('第一次定評') || str.includes('段考一')) {
+                stage = '期中';
             } else {
                 stage = '平時';
             }
 
             // 3. 純淨科目名稱提取 (移除學期學年與期中期末字首，保留科目本名)
             cleanName = str
-                .replace(/\d{2,3}\s*[-_／/]\s*[12]/g, '')
+                .replace(/\d{2,3}\s*[-_／/]\s*[12](?![0-9])/g, '')
+                .replace(/^\d{2,3}\s*[-_／/]?\s*/g, '')
                 .replace(/\d{2,3}\s*學年(度)?/g, '')
                 .replace(/第?\s*[12一二上下]\s*學期/g, '')
                 .replace(/\d{2,3}[上下]/g, '')
                 .replace(/期中/g, '')
                 .replace(/期末/g, '')
-                .replace(/第[一二三123]次段考/g, '')
+                .replace(/第[一二三123]次(段考|定評)/g, '')
                 .replace(/平時成績紀錄/g, '平時')
+                .replace(/^[-_／/\s]+|[-_／/\s]+$/g, '')
                 .trim();
 
             if (!cleanName || cleanName === '平時') {
@@ -1624,17 +1626,17 @@
         }
 
         function comparePeriods(a, b) {
-            const yA = parseInt(a.year, 10) || 0;
-            const yB = parseInt(b.year, 10) || 0;
+            const yA = (a.effYear !== undefined ? a.effYear : parseInt(a.year, 10)) || 0;
+            const yB = (b.effYear !== undefined ? b.effYear : parseInt(b.year, 10)) || 0;
             if (yA !== yB) return yB - yA; // 最新學年排前 (115 > 114)
 
-            const sA = parseInt(a.semester, 10) || 0;
-            const sB = parseInt(b.semester, 10) || 0;
+            const sA = (a.effSemester !== undefined ? a.effSemester : parseInt(a.semester, 10)) || 0;
+            const sB = (b.effSemester !== undefined ? b.effSemester : parseInt(b.semester, 10)) || 0;
             if (sA !== sB) return sB - sA; // 下學期 2 > 上學期 1
 
             const wA = getStageWeight(a.stage);
             const wB = getStageWeight(b.stage);
-            return wB - wA; // 期末 > 期中 > 平時
+            return wB - wA; // 期末(3) > 期中(2) > 平時(1)
         }
 
         function getPeriodLabel(y, s, st) {
@@ -1646,13 +1648,37 @@
         }
 
         function initPeriodFilters(subjects) {
+            let maxYear = 0;
+            const maxSemByYear = {};
+
             subjects.forEach((s, idx) => {
                 s.meta = parseSubjectMeta(s.subject || s.sheetName);
                 s.originalIdx = idx;
+                const yNum = parseInt(s.meta.year, 10) || 0;
+                const sNum = parseInt(s.meta.semester, 10) || 0;
+                if (yNum > maxYear) maxYear = yNum;
+                if (yNum > 0 && sNum > 0) {
+                    if (!maxSemByYear[yNum] || sNum > maxSemByYear[yNum]) {
+                        maxSemByYear[yNum] = sNum;
+                    }
+                }
             });
 
-            const periodCombinations = [];
-            const seenCombo = new Set();
+            // 若老師命名省略學期或學年（例如「115-期末-國語-平時」省略了 -1），自動繼承同學年最新學期以正確判定最新階段
+            subjects.forEach(s => {
+                const effY = s.meta.year !== 'all' ? (parseInt(s.meta.year, 10) || 0) : maxYear;
+                const effS = s.meta.semester !== 'all' ? (parseInt(s.meta.semester, 10) || 0) : (maxSemByYear[effY] || 1);
+                s.meta.effYear = effY;
+                s.meta.effSemester = effS;
+            });
+
+            // 依「最新學年 > 最新學期 > 最新評量階段（期末 > 期中 > 平時）」將科目陣列由新到舊排序（最新排最左/最上）
+            subjects.sort((a, b) => {
+                const cmp = comparePeriods(a.meta, b.meta);
+                if (cmp !== 0) return cmp;
+                return (a.originalIdx || 0) - (b.originalIdx || 0);
+            });
+
             const yearSet = new Set();
             const semSet = new Set();
             const stageSet = new Set();
@@ -1661,23 +1687,20 @@
                 if (s.meta.year !== 'all') yearSet.add(s.meta.year);
                 if (s.meta.semester !== 'all') semSet.add(s.meta.semester);
                 if (s.meta.stage !== 'all') stageSet.add(s.meta.stage);
-
-                const key = `${s.meta.year}_${s.meta.semester}_${s.meta.stage}`;
-                if (!seenCombo.has(key)) {
-                    seenCombo.add(key);
-                    periodCombinations.push({
-                        year: s.meta.year,
-                        semester: s.meta.semester,
-                        stage: s.meta.stage
-                    });
-                }
             });
 
-            periodCombinations.sort(comparePeriods);
-
-            // 一開始就自動選取「最新」評量階段
-            if (periodCombinations.length > 0) {
-                latestPeriodInfo = periodCombinations[0];
+            // 一開始就自動選取「最新」評量階段（排序後第一筆必為最新階段）
+            if (subjects.length > 0) {
+                const newest = subjects[0].meta;
+                const resolvedYear = newest.year !== 'all' ? newest.year : (maxYear ? String(maxYear) : 'all');
+                const resolvedSem = newest.semester !== 'all'
+                    ? newest.semester
+                    : (maxSemByYear[newest.effYear] && semSet.has(String(maxSemByYear[newest.effYear])) ? String(maxSemByYear[newest.effYear]) : 'all');
+                latestPeriodInfo = {
+                    year: resolvedYear,
+                    semester: resolvedSem,
+                    stage: newest.stage || 'all'
+                };
                 currentFilterYear = latestPeriodInfo.year;
                 currentFilterSemester = latestPeriodInfo.semester;
                 currentFilterStage = latestPeriodInfo.stage;
@@ -1688,7 +1711,7 @@
                 currentFilterStage = 'all';
             }
 
-            // 動態產生學年下拉選單選項
+            // 動態產生學年下拉選單選項（最新學年排最上）
             const yearSelect = document.getElementById('filterYearSelect');
             if (yearSelect) {
                 const sortedYears = Array.from(yearSet).sort((a, b) => parseInt(b, 10) - parseInt(a, 10));
@@ -1697,22 +1720,22 @@
                 yearSelect.value = currentFilterYear;
             }
 
-            // 動態產生學期下拉選單選項
+            // 動態產生學期下拉選單選項（最新學期排最上）
             const semSelect = document.getElementById('filterSemSelect');
             if (semSelect) {
                 const semOptions = [`<option value="all">全部學期</option>`];
-                if (semSet.has('1')) semOptions.push(`<option value="1">第 1 學期 (上)</option>`);
                 if (semSet.has('2')) semOptions.push(`<option value="2">第 2 學期 (下)</option>`);
+                if (semSet.has('1')) semOptions.push(`<option value="1">第 1 學期 (上)</option>`);
                 semSelect.innerHTML = semOptions.join('');
                 semSelect.value = currentFilterSemester;
             }
 
-            // 動態產生評量階段下拉選單選項
+            // 動態產生評量階段下拉選單選項（最新階段排最上：期末 > 期中 > 平時）
             const stageSelect = document.getElementById('filterStageSelect');
             if (stageSelect) {
                 const stageOptions = [`<option value="all">全部階段</option>`];
-                if (stageSet.has('期中')) stageOptions.push(`<option value="期中">期中評量</option>`);
                 if (stageSet.has('期末')) stageOptions.push(`<option value="期末">期末評量</option>`);
+                if (stageSet.has('期中')) stageOptions.push(`<option value="期中">期中評量</option>`);
                 if (stageSet.has('平時')) stageOptions.push(`<option value="平時">平時常態</option>`);
                 stageSelect.innerHTML = stageOptions.join('');
                 stageSelect.value = currentFilterStage;

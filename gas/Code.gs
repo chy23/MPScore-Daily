@@ -1972,19 +1972,90 @@ function buildDailyScoreDiagnosticAdvice(stRecord) {
 }
 
 /**
+ * 依「最新學年 > 最新學期 > 最新評量階段（期末 > 期中 > 平時）」排序科目分頁
+ * 讓最新建立的新階段資料（如 115-期末-國語-平時）自動排在最前／最左，且省略學期時自動繼承同學年最新學期
+ */
+function parseSheetPeriodMeta_(name) {
+  var str = (name || '').toString().trim();
+  var year = 0;
+  var semester = 0;
+  var stageWeight = 1; // 平時=1, 期中=2, 期末=3
+
+  var m1 = str.match(/(\d{2,3})\s*[-_／/]\s*([12])(?![0-9])/);
+  if (m1) {
+    year = parseInt(m1[1], 10) || 0;
+    semester = parseInt(m1[2], 10) || 0;
+  } else {
+    var mYear = str.match(/(\d{2,3})\s*學年/) || str.match(/^(\d{2,3})(?=\s*[-_／/上下期第平國數社自英美])/);
+    if (mYear) year = parseInt(mYear[1], 10) || 0;
+    var mSem = str.match(/第?\s*([12一二上下])\s*學期/) || str.match(/(\d{2,3})\s*([上下])/);
+    if (mSem) {
+      if (mSem[1] === '1' || mSem[1] === '一' || mSem[1] === '上' || mSem[2] === '上') semester = 1;
+      else if (mSem[1] === '2' || mSem[1] === '二' || mSem[1] === '下' || mSem[2] === '下') semester = 2;
+      if (!year && mSem[1] && /^\d{2,3}$/.test(mSem[1])) year = parseInt(mSem[1], 10) || 0;
+    }
+  }
+
+  if (str.indexOf('期末') !== -1 || str.indexOf('第二次段考') !== -1 || str.indexOf('第二次定評') !== -1 || str.indexOf('段考二') !== -1 || str.indexOf('第三次段考') !== -1 || str.indexOf('第三次定評') !== -1 || str.indexOf('段考三') !== -1 || str.indexOf('學期末') !== -1) {
+    stageWeight = 3;
+  } else if (str.indexOf('期中') !== -1 || str.indexOf('第一次段考') !== -1 || str.indexOf('第一次定評') !== -1 || str.indexOf('段考一') !== -1) {
+    stageWeight = 2;
+  }
+
+  return { year: year, semester: semester, stageWeight: stageWeight };
+}
+
+function getSortedSubjectSheets_(ss) {
+  var sheets = ss.getSheets();
+  var maxYear = 0;
+  var maxSemByYear = {};
+  var decorated = [];
+
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    var sName = sh.getName();
+    if (isSystemSheet(sName)) continue;
+    var meta = parseSheetPeriodMeta_(sName);
+    if (meta.year > maxYear) maxYear = meta.year;
+    if (meta.year > 0 && meta.semester > 0) {
+      if (!maxSemByYear[meta.year] || meta.semester > maxSemByYear[meta.year]) {
+        maxSemByYear[meta.year] = meta.semester;
+      }
+    }
+    decorated.push({ sheet: sh, idx: i, meta: meta });
+  }
+
+  for (var j = 0; j < decorated.length; j++) {
+    var d = decorated[j];
+    d.effYear = d.meta.year || maxYear;
+    d.effSemester = d.meta.semester || maxSemByYear[d.effYear] || 1;
+  }
+
+  decorated.sort(function(a, b) {
+    if (b.effYear !== a.effYear) return b.effYear - a.effYear;
+    if (b.effSemester !== a.effSemester) return b.effSemester - a.effSemester;
+    if (b.meta.stageWeight !== a.meta.stageWeight) return b.meta.stageWeight - a.meta.stageWeight;
+    return a.idx - b.idx;
+  });
+
+  var out = [];
+  for (var k = 0; k < decorated.length; k++) {
+    out.push(decorated[k].sheet);
+  }
+  return out;
+}
+
+/**
  * 檢查系統連線狀態 (ping)
  */
 function checkSystemStatus() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sSheet = ss.getSheetByName('學生名冊');
-  var sheets = ss.getSheets();
+  var sheets = getSortedSubjectSheets_(ss);
   var subjectNames = [];
 
   for (var i = 0; i < sheets.length; i++) {
-    var sName = sheets[i].getName();
-    if (!isSystemSheet(sName)) {
-      subjectNames.push(sName);
-    }
+    subjectNames.push(sheets[i].getName());
   }
 
   if (!sSheet) {
@@ -2156,13 +2227,12 @@ function getStudentDailyPortfolioByToken(token, clientDevice, skipCacheOpt, isSi
     } catch (ignore) {}
   }
 
-  var sheets = ss.getSheets();
+  var sheets = getSortedSubjectSheets_(ss);
   var subjectsData = [];
   var combinedAdvice = [];
 
   for (var i = 0; i < sheets.length; i++) {
     var sh = sheets[i];
-    if (isSystemSheet(sh.getName())) continue;
     var parsed = parseDailySubjectSheet(sh);
     if (parsed) {
       var stSubj = parsed.studentMap[matchedStudent.seatNumber] || parsed.studentMap['NAME_' + realStudentName];
@@ -2515,13 +2585,12 @@ function getStudentListForTeacher() {
     } catch (syncErr) {}
   }
 
-  var sheets = ss.getSheets();
+  var sheets = getSortedSubjectSheets_(ss);
   var subjectList = [];
   var subjectAssessmentsMap = {};
 
   for (var i = 0; i < sheets.length; i++) {
     var sh = sheets[i];
-    if (isSystemSheet(sh.getName())) continue;
     var parsed = parseDailySubjectSheet(sh);
     if (!parsed) continue;
     subjectList.push(parsed.sheetName);
@@ -3780,10 +3849,9 @@ function getLinePushStatus_(params) {
 
   var subjectsMeta = [];
   try {
-    var allSheets = ss.getSheets();
+    var allSheets = getSortedSubjectSheets_(ss);
     for (var sIdx = 0; sIdx < allSheets.length; sIdx++) {
       var sh = allSheets[sIdx];
-      if (isSystemSheet(sh.getName())) continue;
       var parsed = parseDailySubjectSheet(sh);
       if (parsed) {
         // 僅掃描「實際已登錄成績（非空白）」之評量欄位！若該欄學生分數全為空白，絕不計入成績更新數量
